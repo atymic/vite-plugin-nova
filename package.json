@@ -1,6 +1,6 @@
 {
   "name": "vite-plugin-nova",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Build Laravel Nova tools, fields and cards with Vite instead of Laravel Mix",
   "keywords": [
     "vite",
