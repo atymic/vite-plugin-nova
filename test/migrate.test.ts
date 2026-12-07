@@ -100,8 +100,8 @@ describe('migrate', () => {
     const { warnings } = migrate(dir, { dryRun: true })
 
     expect(warnings).toEqual([
-      expect.stringContaining('mix.copy()'),
       expect.stringContaining(`${path.join('resources', 'js', 'tool.js')} uses require()`),
+      expect.stringContaining('mix.copy()'),
     ])
   })
 
@@ -160,6 +160,130 @@ describe('migrate', () => {
     const { warnings } = migrate(dir, { dryRun: true })
 
     expect(warnings).toEqual([expect.stringContaining('imports @heroicons/vue, which')])
+  })
+
+  it('migrates a standard Nova webpack.mix.js without warnings', () => {
+    const dir = copyFixture('mix-tool')
+
+    const { warnings, config } = migrate(dir)
+
+    expect(warnings).toEqual([])
+    expect(config).toContain('plugins: [nova()]')
+  })
+
+  it('leaves an existing vite config alone on a second run', () => {
+    const dir = copyFixture('mix-tool')
+    fs.writeFileSync(path.join(dir, 'webpack.mix.js'), "mix.setPublicPath('dist').js('resources/js/main.js', 'js')")
+    migrate(dir)
+    const firstConfig = fs.readFileSync(path.join(dir, 'vite.config.mjs'), 'utf8')
+
+    const { warnings, changes } = migrate(dir)
+
+    expect(firstConfig).toContain("entry: 'resources/js/main.js'")
+    expect(fs.readFileSync(path.join(dir, 'vite.config.mjs'), 'utf8')).toBe(firstConfig)
+    expect(changes).not.toContain('write vite.config.mjs')
+    expect(warnings).toContainEqual(expect.stringContaining('vite.config.mjs already exists'))
+  })
+
+  it('replaces an existing vite config with --force', () => {
+    const dir = copyFixture('mix-tool')
+    fs.writeFileSync(path.join(dir, 'vite.config.js'), 'export default {}\n')
+
+    const { changes } = migrate(dir, { force: true })
+
+    expect(changes).toContain('overwrite vite.config.js with vite.config.mjs')
+    expect(fs.existsSync(path.join(dir, 'vite.config.js'))).toBe(false)
+    expect(fs.readFileSync(path.join(dir, 'vite.config.mjs'), 'utf8')).toContain('nova()')
+  })
+
+  it('reads unquoted PostCSS plugin keys and ignores their nested options', () => {
+    const dir = copyFixture('mix-tool')
+    fs.writeFileSync(
+      path.join(dir, 'postcss.config.js'),
+      "module.exports = {\n  plugins: {\n    tailwindcss: { config: './tailwind.config.js' },\n    autoprefixer: {},\n  },\n}\n",
+    )
+
+    const { warnings } = migrate(dir, { dryRun: true })
+
+    expect(warnings).toEqual([
+      expect.stringContaining('uses tailwindcss'),
+      expect.stringContaining('uses autoprefixer'),
+    ])
+  })
+
+  it('warns about PostCSS plugins passed inline to mix and keeps webpack.mix.js as a backup', () => {
+    const dir = copyFixture('mix-tool')
+    fs.writeFileSync(
+      path.join(dir, 'webpack.mix.js'),
+      "mix.setPublicPath('dist').js('resources/js/tool.js', 'js').postCss('resources/css/tool.css', 'css', [require('tailwindcss')])",
+    )
+
+    const { warnings } = migrate(dir)
+
+    expect(warnings).toContainEqual(expect.stringContaining('mix.postCss() passes PostCSS plugins inline'))
+    expect(fs.existsSync(path.join(dir, 'webpack.mix.js'))).toBe(false)
+    expect(fs.readFileSync(path.join(dir, 'webpack.mix.js.bak'), 'utf8')).toContain("require('tailwindcss')")
+  })
+
+  it('carries a custom output file name and public path into the config', () => {
+    const dir = copyFixture('mix-tool')
+    fs.writeFileSync(path.join(dir, 'webpack.mix.js'), "mix.setPublicPath('build/').js('resources/js/tool.js', 'js/acme-tool.js').css('resources/css/tool.css', 'css/acme-tool.css')")
+
+    const { warnings, config } = migrate(dir, { dryRun: true })
+
+    expect(config).toContain("nova({ css: 'resources/css/tool.css', fileName: 'acme-tool', outDir: 'build' })")
+    expect(warnings).toEqual([])
+  })
+
+  it('warns when mix wrote outside the js and css folders', () => {
+    const dir = copyFixture('mix-tool')
+    fs.writeFileSync(path.join(dir, 'webpack.mix.js'), "mix.setPublicPath('dist').js('resources/js/tool.js', 'scripts')")
+
+    const { warnings } = migrate(dir, { dryRun: true })
+
+    expect(warnings).toEqual([expect.stringContaining('writes the script to scripts/tool.js')])
+  })
+
+  it('warns about extra entries and keeps webpack.mix.js as a backup', () => {
+    const dir = copyFixture('mix-tool')
+    fs.writeFileSync(path.join(dir, 'webpack.mix.js'), "mix.setPublicPath('dist').js('resources/js/tool.js', 'js').js('resources/js/extra.js', 'js')")
+
+    const { warnings, changes } = migrate(dir)
+
+    expect(warnings).toEqual([expect.stringContaining('builds 2 scripts (resources/js/tool.js, resources/js/extra.js)')])
+    expect(changes).toContain('rename webpack.mix.js to webpack.mix.js.bak (it has config to port by hand)')
+    expect(fs.existsSync(path.join(dir, 'webpack.mix.js.bak'))).toBe(true)
+  })
+
+  it('backs up webpack.mix.js instead of deleting it when calls need porting', () => {
+    const dir = copyFixture('mix-tool')
+    fs.appendFileSync(path.join(dir, 'webpack.mix.js'), "\nmix.copy('resources/img', 'dist/img')\n")
+
+    migrate(dir)
+
+    expect(fs.readFileSync(path.join(dir, 'webpack.mix.js.bak'), 'utf8')).toContain('mix.copy(')
+    expect(fs.existsSync(path.join(dir, 'nova.mix.js'))).toBe(false)
+  })
+
+  it('warns about process.env variables other than NODE_ENV', () => {
+    const dir = copyFixture('mix-tool')
+    fs.appendFileSync(path.join(dir, 'resources', 'js', 'tool.js'), '\nwindow.key = process.env.MIX_PUSHER_KEY + process.env.NODE_ENV + process.env.MIX_PUSHER_KEY\n')
+
+    const { warnings } = migrate(dir, { dryRun: true })
+
+    expect(warnings).toEqual([expect.stringContaining('reads process.env.MIX_PUSHER_KEY. Mix inlined')])
+  })
+
+  it('warns about scripts that still run mix', () => {
+    const dir = copyFixture('mix-tool')
+    const pkg = readJson(dir, 'package.json')
+    pkg.scripts['production:analyze'] = 'mix --production --mix-config=webpack.analyze.js'
+    pkg.scripts.lint = 'eslint resources/js --ext .js,.vue'
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(pkg, null, 4))
+
+    const { warnings } = migrate(dir, { dryRun: true })
+
+    expect(warnings).toEqual([expect.stringContaining('Script "production:analyze" still runs mix')])
   })
 
   it('changes nothing on a dry run', () => {

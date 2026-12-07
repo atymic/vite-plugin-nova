@@ -12,6 +12,8 @@ export interface MigrateOptions {
   viteVersion?: string
   /** Version range written for vue, when the component doesn't already depend on it. */
   vueVersion?: string
+  /** Overwrite an existing vite.config.*. */
+  force?: boolean
 }
 
 export interface MigrateResult {
@@ -73,7 +75,6 @@ const UNSUPPORTED_MIX_CALLS = [
   'copyDirectory',
   'less',
   'stylus',
-  'ts',
   'react',
   'extract',
   'alias',
@@ -85,12 +86,30 @@ const UNSUPPORTED_MIX_CALLS = [
   'options',
 ]
 
+const VITE_CONFIG_FILES = ['vite.config.js', 'vite.config.mjs', 'vite.config.cjs', 'vite.config.ts', 'vite.config.mts', 'vite.config.cts']
+
+const ENTRY_METHODS = ['js', 'ts']
+
+const STYLE_METHODS = ['css', 'postCss', 'sass']
+
 const BUILD_CONFIG_FILES = ['postcss.config.js', 'postcss.config.cjs', 'postcss.config.mjs', 'tailwind.config.js', 'tailwind.config.cjs', 'tailwind.config.mjs']
 
 const DEFAULT_ENTRY = /^resources\/js\/(tool|field|card|resource-tool|dashboard|filter|asset|theme)\.(js|ts|mjs|mts)$/
 
+interface MixCall {
+  method: string
+  args: string[]
+}
+
+interface PluginConfig {
+  entry: string | null
+  css: string | null
+  fileName: string | null
+  outDir: string | null
+}
+
 export function migrate(directory: string, options: MigrateOptions = {}): MigrateResult {
-  const { dryRun = false, pluginVersion = ownVersionRange(), viteVersion = '^8.0.0', vueVersion = '^3.5.0' } = options
+  const { dryRun = false, force = false, pluginVersion = ownVersionRange(), viteVersion = '^8.0.0', vueVersion = '^3.5.0' } = options
   const root = path.resolve(directory)
   const packagePath = path.join(root, 'package.json')
 
@@ -103,21 +122,29 @@ export function migrate(directory: string, options: MigrateOptions = {}): Migrat
   const changes: string[] = []
   const warnings: string[] = []
 
-  const entry = firstMatch(mixSource, /\.(?:js|vue)\(\s*['"]([^'"]+)['"]/)
-  const css = firstMatch(mixSource, /\.(?:css|postCss|sass)\(\s*['"]([^'"]+)['"]/)
+  const manual: string[] = []
+  const calls = mixCalls(mixSource)
+  const plugin = pluginConfig(calls, manual)
 
   for (const call of UNSUPPORTED_MIX_CALLS) {
-    if (new RegExp(`\\.${call}\\(`).test(mixSource)) {
-      warnings.push(`webpack.mix.js calls mix.${call}(), which has no automatic equivalent. Port it to vite.config.mjs by hand.`)
+    if (calls.some(({ method }) => method === call)) {
+      manual.push(`webpack.mix.js calls mix.${call}(), which has no automatic equivalent. Port it to vite.config.mjs by hand.`)
     }
   }
 
-  if (/\.sass\(/.test(mixSource)) {
+  if (calls.some(({ method }) => method === 'sass')) {
     warnings.push('webpack.mix.js compiles Sass: add sass (or sass-embedded) to devDependencies so Vite can too.')
   }
 
-  const config = viteConfig({ entry, css })
-  changes.push('write vite.config.mjs')
+  const config = viteConfig(plugin)
+  const existingConfig = VITE_CONFIG_FILES.find((file) => fs.existsSync(path.join(root, file)))
+  const writeConfig = !existingConfig || force
+
+  if (writeConfig) {
+    changes.push(existingConfig ? `overwrite ${existingConfig} with vite.config.mjs` : 'write vite.config.mjs')
+  } else {
+    warnings.push(`${existingConfig} already exists, so it was left alone. Pass --force to replace it.`)
+  }
 
   const pkg: PackageJson = JSON.parse(fs.readFileSync(packagePath, 'utf8'))
   const indent = detectIndent(fs.readFileSync(packagePath, 'utf8'))
@@ -231,41 +258,132 @@ export function migrate(directory: string, options: MigrateOptions = {}): Migrat
     warnings.push(`resources/ imports ${name}, which isn't in package.json. It only resolves through a parent node_modules: add it to dependencies.`)
   }
 
-  const removed = MIX_FILES.filter((file) => fs.existsSync(path.join(root, file)))
-  changes.push(...removed.map((file) => `delete ${file}`))
-
   for (const [file, source] of sources) {
+    const relative = path.relative(root, file)
+
     if (/\brequire\(\s*['"]/.test(source)) {
-      warnings.push(`${path.relative(root, file)} uses require(). Vite only bundles ES imports: switch it to import.`)
+      warnings.push(`${relative} uses require(). Vite only bundles ES imports: switch it to import.`)
+    }
+
+    const envVariables = [...new Set([...source.matchAll(/\bprocess\.env\.([A-Za-z_]\w*)/g)].map((match) => match[1]))].filter((name) => name !== 'NODE_ENV')
+
+    if (envVariables.length > 0) {
+      warnings.push(
+        `${relative} reads ${envVariables.map((name) => `process.env.${name}`).join(', ')}. Mix inlined these at build time; Vite only replaces process.env.NODE_ENV. Add a define entry to vite.config.mjs or the build will throw "process is not defined" in the browser.`,
+      )
     }
   }
 
+  for (const [name, script] of Object.entries(pkg.scripts)) {
+    if (/(^|[\s;&|(])mix(\s|$)/.test(script)) {
+      warnings.push(`Script "${name}" still runs mix ("${script}"), which is no longer installed. Rewrite or remove it.`)
+    }
+  }
+
+  warnings.push(...manual)
+
+  const mixFiles = MIX_FILES.filter((file) => fs.existsSync(path.join(root, file)))
+  const keptMixFile = manual.length > 0 && mixFile ? path.basename(mixFile) : null
+
+  for (const file of mixFiles) {
+    changes.push(file === keptMixFile ? `rename ${file} to ${file}.bak (it has config to port by hand)` : `delete ${file}`)
+  }
+
   if (!dryRun) {
-    fs.writeFileSync(path.join(root, 'vite.config.mjs'), config)
+    if (writeConfig) {
+      if (existingConfig && existingConfig !== 'vite.config.mjs') {
+        fs.rmSync(path.join(root, existingConfig))
+      }
+
+      fs.writeFileSync(path.join(root, 'vite.config.mjs'), config)
+    }
+
     fs.writeFileSync(packagePath, JSON.stringify(pkg, null, indent) + '\n')
 
-    for (const file of removed) {
-      fs.rmSync(path.join(root, file), { force: true })
+    for (const file of mixFiles) {
+      if (file === keptMixFile) {
+        fs.renameSync(path.join(root, file), path.join(root, `${file}.bak`))
+      } else {
+        fs.rmSync(path.join(root, file), { force: true })
+      }
     }
   }
 
   return { changes, warnings, config }
 }
 
-function viteConfig({ entry, css }: { entry: string | null; css: string | null }): string {
-  const pluginOptions: string[] = []
+function pluginConfig(calls: MixCall[], manual: string[]): PluginConfig {
+  const entries = calls.filter(({ method }) => ENTRY_METHODS.includes(method))
+  const styles = calls.filter(({ method }) => STYLE_METHODS.includes(method))
+  const publicPath = stringValue(calls.findLast(({ method }) => method === 'setPublicPath')?.args[0])
+  const plugin: PluginConfig = { entry: null, css: null, fileName: null, outDir: null }
 
-  if (entry && !DEFAULT_ENTRY.test(entry)) {
-    pluginOptions.push(`entry: '${entry}'`)
+  if (publicPath && trimSlashes(publicPath) !== 'dist') {
+    plugin.outDir = trimSlashes(publicPath)
   }
 
-  if (css && entry) {
-    const base = path.basename(entry, path.extname(entry))
+  if (entries.length > 1) {
+    manual.push(
+      `webpack.mix.js builds ${entries.length} scripts (${entries.map(({ args }) => stringValue(args[0])).join(', ')}). vite-plugin-nova builds one per config, so only the first was migrated.`,
+    )
+  }
 
-    if (!new RegExp(`^resources/css/${base}\\.(css|scss|sass|pcss|postcss)$`).test(css)) {
-      pluginOptions.push(`css: '${css}'`)
+  const entry = stringValue(entries[0]?.args[0])
+
+  if (!entry) {
+    return plugin
+  }
+
+  const entryBase = path.basename(entry, path.extname(entry))
+  const output = outputPath(stringValue(entries[0].args[1]) ?? 'js', entryBase, '.js')
+
+  plugin.entry = DEFAULT_ENTRY.test(entry) ? null : entry
+  plugin.fileName = output.name === entryBase ? null : output.name
+
+  if (output.dir !== 'js') {
+    manual.push(`webpack.mix.js writes the script to ${output.dir}/${output.name}.js. vite-plugin-nova always writes js/${output.name}.js: update the path in your service provider.`)
+  }
+
+  const style = styles[0]
+
+  if (style) {
+    const css = stringValue(style.args[0])
+    const styleOutput = outputPath(stringValue(style.args[1]) ?? 'css', css ? path.basename(css, path.extname(css)) : output.name, '.css')
+
+    if (css && !new RegExp(`^resources/css/${output.name}\\.(css|scss|sass|pcss|postcss)$`).test(css)) {
+      plugin.css = css
+    }
+
+    if (style.args.length > 2) {
+      manual.push(`mix.${style.method}() passes PostCSS plugins inline. Move them into postcss.config.js, or the stylesheet builds without them.`)
+    }
+
+    if (styleOutput.dir !== 'css' || styleOutput.name !== output.name) {
+      manual.push(`webpack.mix.js writes the stylesheet to ${styleOutput.dir}/${styleOutput.name}.css. vite-plugin-nova writes css/${output.name}.css: update the path in your service provider.`)
+    }
+
+    if (styles.length > 1) {
+      manual.push(`webpack.mix.js builds ${styles.length} stylesheets. Import the extra ones from your entry script so they're bundled into css/${output.name}.css.`)
     }
   }
+
+  return plugin
+}
+
+function outputPath(output: string, fallbackName: string, extension: string): { dir: string; name: string } {
+  const value = trimSlashes(output)
+
+  if (value.endsWith(extension)) {
+    return { dir: trimSlashes(path.posix.dirname(value)).replace(/^\.$/, ''), name: path.posix.basename(value, extension) }
+  }
+
+  return { dir: value, name: fallbackName }
+}
+
+function viteConfig(plugin: PluginConfig): string {
+  const pluginOptions = Object.entries(plugin)
+    .filter(([, value]) => value !== null)
+    .map(([key, value]) => `${key}: '${value}'`)
 
   const args = pluginOptions.length > 0 ? `{ ${pluginOptions.join(', ')} }` : ''
 
@@ -276,6 +394,88 @@ export default defineConfig({
   plugins: [nova(${args})],
 })
 `
+}
+
+function mixCalls(source: string): MixCall[] {
+  const calls: MixCall[] = []
+
+  for (const match of source.matchAll(/\.([A-Za-z]+)\(/g)) {
+    const body = balanced(source, match.index + match[0].length - 1)
+
+    if (body !== null) {
+      calls.push({ method: match[1], args: splitTopLevel(body) })
+    }
+  }
+
+  return calls
+}
+
+function balanced(source: string, open: number): string | null {
+  const closers: Record<string, string> = { '(': ')', '[': ']', '{': '}' }
+  const stack: string[] = []
+
+  for (let index = open; index < source.length; index++) {
+    const char = source[index]
+
+    if (char === "'" || char === '"' || char === '`') {
+      index = skipString(source, index)
+    } else if (closers[char]) {
+      stack.push(closers[char])
+    } else if (char === stack.at(-1)) {
+      stack.pop()
+
+      if (stack.length === 0) {
+        return source.slice(open + 1, index)
+      }
+    }
+  }
+
+  return null
+}
+
+function splitTopLevel(body: string): string[] {
+  const parts: string[] = []
+  let depth = 0
+  let start = 0
+
+  for (let index = 0; index < body.length; index++) {
+    const char = body[index]
+
+    if (char === "'" || char === '"' || char === '`') {
+      index = skipString(body, index)
+    } else if ('([{'.includes(char)) {
+      depth++
+    } else if (')]}'.includes(char)) {
+      depth--
+    } else if (char === ',' && depth === 0) {
+      parts.push(body.slice(start, index))
+      start = index + 1
+    }
+  }
+
+  parts.push(body.slice(start))
+
+  return parts.map((part) => part.trim()).filter(Boolean)
+}
+
+function skipString(source: string, start: number): number {
+  for (let index = start + 1; index < source.length; index++) {
+    if (source[index] === '\\') {
+      index++
+    } else if (source[index] === source[start]) {
+      return index
+    }
+  }
+
+  return source.length
+}
+
+function stringValue(argument: string | undefined): string | null {
+  return argument?.match(/^(['"`])(.*)\1$/s)?.[2] ?? null
+}
+
+function trimSlashes(value: string): string {
+  return value.replace(/^\.?\/+|\/+$/g, '')
 }
 
 function ownVersionRange(): string {
@@ -290,14 +490,28 @@ function buildConfigPackages(root: string): string[] {
     .flatMap((file) => {
       const source = fs.readFileSync(file, 'utf8')
       const required = [...source.matchAll(/(?:require\(|from\s+|import\s+)\s*['"]([^'"]+)['"]/g)].map((match) => match[1])
-      const plugins = file.includes('postcss')
-        ? [...source.matchAll(/['"]((?:@[\w.-]+\/)?[\w.-]+)['"]\s*:/g)].map((match) => match[1])
-        : []
+      const plugins = file.includes('postcss') ? postcssObjectPlugins(source) : []
 
       return [...required, ...plugins]
     })
 
   return [...new Set(names.map(packageName).filter((name): name is string => name !== null))]
+}
+
+function postcssObjectPlugins(source: string): string[] {
+  const match = /\bplugins\s*:\s*\{/.exec(source)
+  let body = match ? balanced(source, match.index + match[0].length - 1) : null
+
+  if (body === null) {
+    return []
+  }
+
+  for (let previous = ''; previous !== body; ) {
+    previous = body
+    body = body.replace(/\{[^{}]*\}|\[[^[\]]*\]|\([^()]*\)/g, '0')
+  }
+
+  return [...body.matchAll(/(?:^|,)\s*(['"]?)((?:@[\w.-]+\/)?[\w.-]+)\1\s*:/g)].map((entry) => entry[2])
 }
 
 function importedPackages(source: string): string[] {
@@ -329,10 +543,6 @@ function installedVersion(root: string, name: string): string | null {
       return null
     }
   }
-}
-
-function firstMatch(source: string, pattern: RegExp): string | null {
-  return source.match(pattern)?.[1] ?? null
 }
 
 function detectIndent(source: string): string {

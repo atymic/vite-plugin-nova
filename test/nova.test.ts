@@ -244,6 +244,23 @@ describe('vite-plugin-nova', () => {
     expect(warnings.join('\n')).toContain("Vue's runtime was bundled")
   })
 
+  it('lists CSS that only comes from single-file components in the manifest', async () => {
+    const dir = copyFixture('tool')
+    fs.rmSync(path.join(dir, 'resources', 'css'), { recursive: true })
+
+    const { read } = await buildFixture('tool', {}, { root: dir })
+
+    expect(read('css/tool.css')).toContain('.fixture-tool')
+    expect(Object.keys(JSON.parse(read('mix-manifest.json')))).toEqual(['/js/tool.js', '/css/tool.css'])
+  })
+
+  it('lists emitted CSS in the manifest even with css: false', async () => {
+    const { read } = await buildFixture('tool', { css: false })
+
+    expect(read('css/tool.css')).not.toContain('.from-stylesheet')
+    expect(Object.keys(JSON.parse(read('mix-manifest.json')))).toEqual(['/js/tool.js', '/css/tool.css'])
+  })
+
   it('throws a helpful error when there is no entry', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vite-plugin-nova-empty-'))
     workdirs.push(dir)

@@ -16,13 +16,13 @@ Run it **before** deleting `node_modules`. It looks up the versions of packages 
 
 For each component it:
 
-- writes `vite.config.mjs` (with `entry`/`css` options only if your paths aren't the conventional ones)
+- writes `vite.config.mjs`, carrying over a non-standard entry, stylesheet, output file name or `setPublicPath` (an existing `vite.config.*` is left alone unless you pass `--force`)
 - removes `laravel-mix`, `laravel-nova-devtool`, `vue-loader`, `@vue/compiler-sfc`, webpack loaders, and the `buffer`/`process` polyfills if nothing imports them
 - removes the `node-libs-browser` and `webpack` resolutions
 - adds `vite`, `vite-plugin-nova` and `vue`
 - adds anything your `postcss.config.js` / `tailwind.config.js` requires that was only installed because Mix or nova-devtool depended on it (typically `postcss-import` and `tailwindcss`)
 - points `dev`, `development`, `watch`, `prod`, `production` and `build` at `vite build`, and drops `hot` and `watch-poll`
-- deletes `webpack.mix.js` and `nova.mix.js`
+- deletes `webpack.mix.js` and `nova.mix.js`. If anything in `webpack.mix.js` needs porting by hand, it's renamed to `webpack.mix.js.bak` instead, so you can still read it.
 
 It prints every change, and a `!` line for anything that needs you.
 
@@ -33,6 +33,12 @@ It prints every change, and a `!` line for anything that needs you.
 | `imports X, which isn't in package.json` | Add it to `dependencies`. It was resolving from a parent `node_modules` (often the host app's), which works by accident and breaks in CI or after a clean install. |
 | `Your PostCSS/Tailwind config uses X` | Add it to `devDependencies`. The migration couldn't find an installed copy to pin. |
 | `uses require()` | Switch to `import`. Vite only bundles ES modules. |
+| `reads process.env.X` | Mix inlined it at build time. Add `define: { 'process.env.X': JSON.stringify(value) }` to `vite.config.mjs` (or move to `import.meta.env.VITE_X`), or it throws in the browser. |
+| `Script "x" still runs mix` | Rewrite it with `vite build`, or delete it. |
+| `builds N scripts` / `builds N stylesheets` | One config builds one entry. Import extra stylesheets from the entry script; give extra scripts their own component or a second Vite config. |
+| `writes the script to …` / `writes the stylesheet to …` | Mix wrote outside `js/` and `css/`. Point the service provider at the new path. |
+| `passes PostCSS plugins inline` | Move them into `postcss.config.js`. |
+| `vite.config.* already exists` | Nothing to do if you've migrated before. Pass `--force` to regenerate it. |
 | `compiles Sass` | `yarn add -D sass`. |
 | `mix.copy()` | Use [`vite-plugin-static-copy`](https://github.com/sapphi-red/vite-plugin-static-copy), or move the files to where your provider expects them. |
 | `mix.alias()` / `mix.webpackConfig()` | Port to `resolve.alias` / the matching Vite option in `vite.config.mjs`. |

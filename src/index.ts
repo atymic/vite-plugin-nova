@@ -136,17 +136,15 @@ function novaComponent(options: NovaOptions): Plugin {
       }
     },
 
-    writeBundle() {
-      const assets = [`js/${baseName}.js`]
+    writeBundle(_, bundle) {
+      const emitted = Object.keys(bundle)
+      const assets = [`js/${baseName}.js`, `css/${baseName}.css`].filter((file) => emitted.includes(file))
 
-      if (style) {
+      if (style && !assets.includes(`css/${baseName}.css`)) {
         const cssFile = path.join(outDir, 'css', `${baseName}.css`)
 
-        if (!fs.existsSync(cssFile)) {
-          fs.mkdirSync(path.dirname(cssFile), { recursive: true })
-          fs.writeFileSync(cssFile, '')
-        }
-
+        fs.mkdirSync(path.dirname(cssFile), { recursive: true })
+        fs.writeFileSync(cssFile, '')
         assets.push(`css/${baseName}.css`)
       }
 
