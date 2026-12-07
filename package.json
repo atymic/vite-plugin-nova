@@ -1,0 +1,52 @@
+{
+  "name": "vite-plugin-nova",
+  "version": "0.1.0",
+  "description": "Build Laravel Nova tools, fields and cards with Vite instead of Laravel Mix",
+  "keywords": [
+    "vite",
+    "vite-plugin",
+    "laravel",
+    "nova",
+    "laravel-nova",
+    "laravel-mix"
+  ],
+  "license": "MIT",
+  "author": "atymic",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "bin": "./dist/cli.js",
+  "files": [
+    "dist",
+    "MIGRATION.md",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc -p tsconfig.test.json",
+    "test": "vitest run",
+    "prepack": "tsc"
+  },
+  "dependencies": {
+    "@vitejs/plugin-vue": "^6.0.0"
+  },
+  "peerDependencies": {
+    "vite": "^6.0.0 || ^7.0.0 || ^8.0.0",
+    "vue": "^3.2.25"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2",
+    "vue": "^3.5.0"
+  },
+  "packageManager": "yarn@4.14.1"
+}
