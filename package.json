@@ -12,6 +12,12 @@
   ],
   "license": "MIT",
   "author": "atymic",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/atymic/vite-plugin-nova.git"
+  },
+  "homepage": "https://github.com/atymic/vite-plugin-nova#readme",
+  "bugs": "https://github.com/atymic/vite-plugin-nova/issues",
   "type": "module",
   "exports": {
     ".": {
