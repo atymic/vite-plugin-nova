@@ -1,81 +1,106 @@
 # Migrating a Nova component from Laravel Mix to Vite
 
-This takes a component built with `webpack.mix.js` (and `nova.mix.js` or `laravel-nova-devtool`) to `vite-plugin-nova`. Budget about ten minutes per component, most of it checking the result in Nova.
+This guide moves a Nova tool, field, card or resource tool from Laravel Mix (`webpack.mix.js`, plus `nova.mix.js` or `laravel-nova-devtool`) to Vite with `vite-plugin-nova`.
+
+There are four steps: run the migration command, fix anything it warns about, install and build, then check the component in Nova. Expect around ten minutes per component, and most of that is the check at the end.
 
 ## 1. Run the migration
 
-From the directory that holds your components:
+Run it from the directory that holds your components, while their `node_modules` folders are still installed:
 
 ```sh
 npx vite-plugin-nova migrate nova-components/*/
-# or one at a time, previewing first
+
+# or preview one component first, without changing anything
 npx vite-plugin-nova migrate nova-components/MyTool --dry-run
 ```
 
-Run it **before** deleting `node_modules`. It looks up the versions of packages that Mix used to provide for you, so it can pin them.
+Why `node_modules` matters: most Nova components have a `postcss.config.js` that loads plugins like `postcss-import` or `tailwindcss` without listing them in `package.json`. That only works because Mix and nova-devtool depend on those plugins, so they get installed alongside. Once Mix is gone they go too, and the CSS build fails with `Cannot find module 'postcss-import'`.
 
-For each component it:
+The migration looks for this. For each package your PostCSS or Tailwind config loads that isn't in `package.json`, it reads the version currently installed in `node_modules` and adds it to `devDependencies` at that version (e.g. `postcss-import@^15.1.0`). That keeps you on the same major version that was building before. If `node_modules` has already been deleted there's nothing to read, so you'll get a warning and have to add the package yourself.
 
-- writes `vite.config.mjs`, carrying over a non-standard entry, stylesheet, output file name or `setPublicPath` (an existing `vite.config.*` is left alone unless you pass `--force`)
-- removes `laravel-mix`, `laravel-nova-devtool`, `vue-loader`, `@vue/compiler-sfc`, webpack loaders, and the `buffer`/`process` polyfills if nothing imports them
+### What it changes
+
+In each component's files:
+
+- writes `vite.config.mjs`. A non-standard entry, stylesheet, output file name or `setPublicPath` from `webpack.mix.js` is carried across as a plugin option.
+- deletes `webpack.mix.js` and `nova.mix.js`. If `webpack.mix.js` has something that needs porting by hand, it's renamed to `webpack.mix.js.bak` instead so you can still read it.
+- leaves an existing `vite.config.*` alone, unless you pass `--force`. Running the command twice is safe.
+
+In `package.json`:
+
+- removes `laravel-mix`, `laravel-nova-devtool`, `vue-loader`, `@vue/compiler-sfc` and the webpack loaders
+- removes the `buffer` and `process` polyfills, unless your code imports them
 - removes the `node-libs-browser` and `webpack` resolutions
-- adds `vite`, `vite-plugin-nova` and `vue`
-- adds anything your `postcss.config.js` / `tailwind.config.js` requires that was only installed because Mix or nova-devtool depended on it (typically `postcss-import` and `tailwindcss`)
-- points `dev`, `development`, `watch`, `prod`, `production` and `build` at `vite build`, and drops `hot` and `watch-poll`
-- deletes `webpack.mix.js` and `nova.mix.js`. If anything in `webpack.mix.js` needs porting by hand, it's renamed to `webpack.mix.js.bak` instead, so you can still read it.
+- adds `vite`, `vite-plugin-nova` and `vue`, plus the PostCSS/Tailwind packages described above
+- points the `dev`, `development`, `watch`, `prod`, `production` and `build` scripts at `vite build`, and drops `hot` and `watch-poll`
 
-It prints every change, and a `!` line for anything that needs you.
+Every change is printed as it's made. Lines starting with `!` need you to do something.
 
 ## 2. Fix the warnings
 
+Most components have none. These are the ones you're most likely to see:
+
 | Warning | What to do |
 | --- | --- |
-| `imports X, which isn't in package.json` | Add it to `dependencies`. It was resolving from a parent `node_modules` (often the host app's), which works by accident and breaks in CI or after a clean install. |
-| `Your PostCSS/Tailwind config uses X` | Add it to `devDependencies`. The migration couldn't find an installed copy to pin. |
-| `uses require()` | Switch to `import`. Vite only bundles ES modules. |
-| `reads process.env.X` | Mix inlined it at build time. Add `define: { 'process.env.X': JSON.stringify(value) }` to `vite.config.mjs` (or move to `import.meta.env.VITE_X`), or it throws in the browser. |
-| `Script "x" still runs mix` | Rewrite it with `vite build`, or delete it. |
-| `builds N scripts` / `builds N stylesheets` | One config builds one entry. Import extra stylesheets from the entry script; give extra scripts their own component or a second Vite config. |
-| `writes the script to …` / `writes the stylesheet to …` | Mix wrote outside `js/` and `css/`. Point the service provider at the new path. |
-| `passes PostCSS plugins inline` | Move them into `postcss.config.js`. |
-| `vite.config.* already exists` | Nothing to do if you've migrated before. Pass `--force` to regenerate it. |
-| `compiles Sass` | `yarn add -D sass`. |
-| `mix.copy()` | Use [`vite-plugin-static-copy`](https://github.com/sapphi-red/vite-plugin-static-copy), or move the files to where your provider expects them. |
-| `mix.alias()` / `mix.webpackConfig()` | Port to `resolve.alias` / the matching Vite option in `vite.config.mjs`. |
-| `mix.sourceMaps()` | `build: { sourcemap: true }`. |
-| `is CommonJS but package.json has "type": "module"` | Rename the config to `.cjs`. |
+| `imports X, which isn't in package.json` | Add it to `dependencies`. It was being found in a parent `node_modules` (usually the Laravel app's), which works by accident and breaks after a clean install or in CI. |
+| `Your PostCSS/Tailwind config uses X` | Add it to `devDependencies`. The migration couldn't find an installed copy to take the version from. |
+| `uses require()` | Change it to `import`. Vite only bundles ES modules. |
+| `reads process.env.X` | Mix replaced this at build time and Vite won't, so it throws `process is not defined` in the browser. Add `define: { 'process.env.X': JSON.stringify(value) }` to `vite.config.mjs`, or switch to `import.meta.env.VITE_X`. |
+| `Script "x" still runs mix` | Change it to `vite build`, or delete it. |
+| `compiles Sass` | Run `yarn add -D sass`. |
+| `vite.config.* already exists` | Nothing to do if you've already migrated. Pass `--force` to regenerate it. |
+
+Less common, and these all leave a `webpack.mix.js.bak` behind for reference:
+
+| Warning | What to do |
+| --- | --- |
+| `builds N scripts` | One Vite config builds one entry. Split the extra script into its own component, or add a second Vite config for it. |
+| `builds N stylesheets` | Import the extra stylesheets from your entry script, and they'll be bundled into the one CSS file. |
+| `writes the script to ...` / `writes the stylesheet to ...` | Mix wrote somewhere other than `js/` and `css/`. Update the path in your service provider. |
+| `passes PostCSS plugins inline` | Move the plugins out of `mix.postCss(...)` and into `postcss.config.js`. |
+| `mix.copy()` | Use [vite-plugin-static-copy](https://github.com/sapphi-red/vite-plugin-static-copy), or move the files to where your service provider expects them. |
+| `mix.alias()` / `mix.webpackConfig()` | Port it to `resolve.alias` or the matching option in `vite.config.mjs`. |
+| `mix.sourceMaps()` | Add `build: { sourcemap: true }` to `vite.config.mjs`. |
+| `is CommonJS but package.json has "type": "module"` | Rename the config file to `.cjs`. |
 
 ## 3. Install and build
 
 ```sh
 cd nova-components/MyTool
-yarn install      # prunes webpack and its ~550 dependencies from the lockfile
+yarn install
 yarn build
 ```
 
-Commit `dist/` as before.
+The install removes webpack and around 550 packages that came with it from the lockfile. Commit `dist/` like you did with Mix.
+
+If your project uses Yarn's `npmMinimalAgeGate`, a release of `vite-plugin-nova` published in the last few days will be refused as quarantined. Wait it out, or add `vite-plugin-nova` to `npmPreapprovedPackages` in `.yarnrc.yml`.
 
 ## 4. Check it in Nova
 
-Load the page that uses the component, with the browser console open:
+Open the page that uses the component with the browser console open, and check:
 
-- [ ] It renders, and the console shows no errors.
-- [ ] Styles look right. CSS imported from JavaScript (`import 'v-calendar/style.css'`) used to be injected at runtime by the JS bundle. It now lands in `dist/css/<name>.css`, so the provider must register the stylesheet. `Nova::mix()` does this automatically. With `Nova::script()`, check there's a matching `Nova::style()`.
-- [ ] Anything that talks to Nova (`Nova.request()`, `Nova.$emit`, mixins from `laravel-nova`) still works.
+- [ ] It renders, with no errors in the console.
+- [ ] The styles look right. If the component imports CSS from JavaScript (for example `import 'v-calendar/style.css'`), Mix used to inject it from the JS bundle at runtime. It now goes into `dist/css/<name>.css` instead, so your service provider needs to load the stylesheet. `Nova::mix()` does that for you. If you use `Nova::script()`, check there's a matching `Nova::style()`.
+- [ ] Anything that talks to Nova still works: `Nova.request()`, `Nova.$emit`, and mixins imported from `laravel-nova`.
 
-## What changes, and what doesn't
+## What's different after migrating
 
-**Unchanged:** file names under `dist/`, the service provider, how the component registers (`Nova.booting(...)`), imports from `vue`, `laravel-nova`, `laravel-nova-ui` and `laravel-nova-util`, Tailwind and PostCSS configs, `.vue` imports without an extension, and TypeScript entries.
+Most things stay the same: the file names in `dist/`, your service provider, how the component registers with `Nova.booting(...)`, imports from `vue`, `laravel-nova`, `laravel-nova-ui` and `laravel-nova-util`, your Tailwind and PostCSS configs, `.vue` imports without the extension, and TypeScript entries.
 
-**Changed:**
+There's no hot reload. `mix watch --hot` doesn't have an equivalent, so use `yarn watch` (`vite build --watch --mode development`) and refresh the page. Nova can't swap a component in place cleanly anyway.
 
-- **No hot reload.** `mix watch --hot` is gone; use `yarn watch` (`vite build --watch --mode development`) and refresh. Nova pages can't hot-swap a component cleanly anyway.
-- **`process.env`.** Only `process.env.NODE_ENV` is replaced. Anything else under `process.env` now stays as written and throws in the browser. Inline what you need with `define` in `vite.config.mjs`, and never define the whole `process.env`.
-- **Node polyfills.** Webpack 4 shimmed Node built-ins (`Buffer`, `process`, `path`) into browser bundles. Vite doesn't. Import a browser package explicitly if you relied on one.
-- **`laravel-nova` comes from the page.** Some older `nova.mix.js` copies aliased it to `vendor/laravel/nova/resources/js/mixins/packages.js`. It now reads `window.LaravelNova`, which Nova sets from that same file. You no longer need `vendor/` or `nova:install` to build.
-- **Smaller output.** JavaScript typically shrinks 5–40%, and the lockfile loses 500–600 packages.
+Only `process.env.NODE_ENV` gets replaced at build time. Anything else under `process.env` is left in the code as written and throws in the browser. Use `define` in `vite.config.mjs` for the values you need. Don't define the whole `process.env`: that copies every environment variable from the build machine, secrets included, into the JavaScript you ship.
+
+Webpack used to slip browser versions of Node built-ins (`Buffer`, `process`, `path`) into the bundle. Vite doesn't, so if your code relied on one, install a browser package for it and import it.
+
+`laravel-nova` is read from `window.LaravelNova`, which Nova sets up on every page. Some older `nova.mix.js` files pointed it at `vendor/laravel/nova/resources/js/mixins/packages.js` instead. It's the same code either way, but you no longer need `vendor/` installed (or the `nova:install` script) to build.
+
+Output is smaller. In the ten components this was tested on, JavaScript shrank by 5 to 40% and each lockfile lost 500 to 600 packages.
 
 ## Migrating by hand
+
+If you'd rather not run the command, this is all it boils down to.
 
 `package.json`:
 
@@ -106,18 +131,28 @@ export default defineConfig({
 })
 ```
 
-Then delete `webpack.mix.js` and `nova.mix.js`, and remove `laravel-mix`, `laravel-nova-devtool` and the webpack loaders.
+Then delete `webpack.mix.js` and `nova.mix.js`, remove `laravel-mix`, `laravel-nova-devtool` and the webpack loaders from `package.json`, and add any PostCSS plugins your config loads.
 
-Use `vite.config.mjs` rather than adding `"type": "module"` to `package.json`. That way an existing CommonJS `postcss.config.js` and `tailwind.config.js` keep working untouched.
+Name the config `vite.config.mjs` and leave `"type"` out of `package.json`. That way your existing CommonJS `postcss.config.js` and `tailwind.config.js` keep working without changes.
 
 ## Troubleshooting
 
-**`Cannot find module 'postcss-import'` (or `tailwindcss`)**: Mix or nova-devtool installed it for you. Add it to `devDependencies`.
+### `Cannot find module 'postcss-import'` (or `tailwindcss`)
 
-**`failed to resolve import "X"`**: the package isn't installed in the component. Add it to `dependencies`.
+Mix or nova-devtool was installing it for you. Add it to `devDependencies`.
 
-**Warning: `Vue's runtime was bundled`**: something imports Vue other than as `vue` (`vue/dist/vue.esm-bundler.js`, `@vue/runtime-dom`). Two copies of Vue break reactivity and component registration in Nova. Import from `vue`.
+### `failed to resolve import "X"`
 
-**The component doesn't appear and the console is clean**: check the provider loads the file the build wrote. A `field.js` entry builds `dist/js/field.js`, not `tool.js`. Pass `fileName` if you need a different name.
+The package isn't installed in the component. Add it to `dependencies`.
 
-**`Failed to load PostCSS config ... module is not defined`**: your package is `"type": "module"` and the config is CommonJS. Rename it to `postcss.config.cjs`.
+### Warning: `Vue's runtime was bundled`
+
+Something imports Vue by a path other than `vue`, like `vue/dist/vue.esm-bundler.js` or `@vue/runtime-dom`. That puts a second copy of Vue in your bundle, which breaks reactivity and component registration in Nova. Import from `vue` instead.
+
+### The component doesn't show up and the console is empty
+
+Check the service provider loads the file the build actually wrote. A `field.js` entry builds `dist/js/field.js`, not `tool.js`. Pass `fileName` to the plugin if you need a different name.
+
+### `Failed to load PostCSS config` with `module is not defined`
+
+Your `package.json` has `"type": "module"` and the PostCSS config is CommonJS. Rename it to `postcss.config.cjs`.
